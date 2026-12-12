@@ -28,6 +28,7 @@ export const StudentReportPage: React.FC = () => {
     incidents,
     setActiveRole,
     prefillLocation,
+    qrMode,
     submitReport,
     markAlsoAffected,
     now,
@@ -39,7 +40,9 @@ export const StudentReportPage: React.FC = () => {
   const [room, setRoom] = useState<string>(
     prefillLocation.room ?? CAMPUS_BUILDINGS['Academic Block'][0],
   );
-  const [category, setCategory] = useState<IncidentCategory>('Wi-Fi');
+  const [category, setCategory] = useState<IncidentCategory>(
+    prefillLocation.category ?? 'Wi-Fi',
+  );
   const [description, setDescription] = useState('');
   const [photoPreview, setPhotoPreview] = useState<string | undefined>(undefined);
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -52,6 +55,7 @@ export const StudentReportPage: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (prefillLocation.category) setCategory(prefillLocation.category);
     if (prefillLocation.building) {
       setBuilding(prefillLocation.building);
       const rooms = CAMPUS_BUILDINGS[prefillLocation.building];
@@ -156,7 +160,7 @@ export const StudentReportPage: React.FC = () => {
             </span>
           </div>
 
-          <div className="grid grid-cols-2 p-1 rounded-xl bg-[#EAF1FB]">
+          {!qrMode && <div className="grid grid-cols-2 p-1 rounded-xl bg-[#EAF1FB]">
             <button
               type="button"
               onClick={() => setActiveRole('STUDENT')}
@@ -173,7 +177,7 @@ export const StudentReportPage: React.FC = () => {
               <Wrench className="w-3.5 h-3.5 text-[#3B73B9]" />
               TECHNICIAN
             </button>
-          </div>
+          </div>}
         </header>
 
         {/* Body Content */}

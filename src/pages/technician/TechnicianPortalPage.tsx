@@ -48,6 +48,7 @@ export const TechnicianPortalPage: React.FC = () => {
   const {
     incidents,
     now,
+    selectedIncidentId,
     updateIncidentStatus,
     resolveIncident,
     setActiveRole,
@@ -68,20 +69,20 @@ export const TechnicianPortalPage: React.FC = () => {
     return incidents.slice(0, 3);
   }, [incidents]);
 
-  const [activeJobId, setActiveJobId] = useState<string>(
-    () =>
-      incidents.find((i) => i.id === 'inc-lab3-wifi')?.id ??
-      techJobs[0]?.id ??
-      incidents[0]?.id,
-  );
+  const [activeJobId, setActiveJobId] = useState<string | null>(null);
   const [resolveOpen, setResolveOpen] = useState(false);
   const [resolutionNotes, setResolutionNotes] = useState('');
   const [afterPhoto, setAfterPhoto] = useState<string | undefined>(undefined);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const job = useMemo(
-    () => incidents.find((i) => i.id === activeJobId) ?? techJobs[0] ?? incidents[0],
-    [incidents, activeJobId, techJobs],
+    () =>
+      incidents.find((i) => i.id === activeJobId) ??
+      incidents.find((i) => i.id === selectedIncidentId) ??
+      incidents.find((i) => i.id === 'inc-lab3-wifi') ??
+      techJobs[0] ??
+      incidents[0],
+    [incidents, activeJobId, selectedIncidentId, techJobs],
   );
 
   if (!job) return null;

@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { MOCK_TECHNICIANS } from '../data/campusConfig';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { CAMPUS_BUILDINGS, CATEGORIES, MOCK_TECHNICIANS } from '../data/campusConfig';
 import { createInitialIncidents } from '../data/mockData';
 import { findMatchingActiveIncident } from '../services/duplicateDetectionService';
 import { calculatePriority } from '../services/priorityService';
@@ -33,7 +33,13 @@ interface IncidentContextValue {
   selectedIncidentId: string | null;
   setSelectedIncidentId: (id: string | null) => void;
   lastSubmittedToken: string | null;
-  prefillLocation: { building?: BuildingId; room?: string };
+  prefillLocation: {
+    building?: BuildingId;
+    room?: string;
+    category?: IncidentCategory;
+  };
+  qrMode: boolean;
+  liveNotification: { action: string; incident: Incident } | null;
   now: number;
   submitReport: (input: NewReportInput) => SubmitReportResult;
   markAlsoAffected: (incidentId: string) => Incident | undefined;
@@ -68,32 +74,146 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
   const [incidents, setIncidents] = useState<Incident[]>(loadStoredIncidents);
-  const [activeRole, setActiveRole] = useState<UserRole>('DUTY_OFFICER');
+  const [activeRole, setActiveRole] = useState<UserRole>(() => {
+    const role = new URLSearchParams(window.location.search).get('role');
+    if (role === 'student') return 'STUDENT';
+    if (role === 'technician') return 'TECHNICIAN';
+    return 'DUTY_OFFICER';
+  });
+  const [qrMode, setQrMode] = useState(
+    () => new URLSearchParams(window.location.search).get('qr') === '1',
+  );
   const [officerTab, setOfficerTab] = useState<OfficerTab>('overview');
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
   const [lastSubmittedToken, setLastSubmittedToken] = useState<string | null>(null);
   const [prefillLocation, setPrefillLocation] = useState<{
     building?: BuildingId;
     room?: string;
+    category?: IncidentCategory;
   }>({});
+  const [pendingTechToken, setPendingTechToken] = useState<string | null>(null);
+  const [liveNotification, setLiveNotification] = useState<{
+    action: string;
+    incident: Incident;
+  } | null>(null);
+  const notificationTimer = useRef<number | null>(null);
   const [now, setNow] = useState<number>(() => Date.now());
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const roleParam = params.get('role');
-    const buildingParam = params.get('building') as BuildingId | null;
+    const buildingParam = params.get('building');
     const roomParam = params.get('room');
+    const categoryParam = params.get('category');
+    const building = (Object.keys(CAMPUS_BUILDINGS) as BuildingId[]).find(
+      (item) => item === buildingParam,
+    );
+    const category = CATEGORIES.find((item) => item === categoryParam);
+    const room =
+      building && roomParam && CAMPUS_BUILDINGS[building].includes(roomParam)
+        ? roomParam
+        : undefined;
 
     if (roleParam === 'student') setActiveRole('STUDENT');
     if (roleParam === 'technician') setActiveRole('TECHNICIAN');
     if (roleParam === 'officer') setActiveRole('DUTY_OFFICER');
+    if (params.get('qr') === '1') setQrMode(true);
+    setPendingTechToken(params.get('token'));
 
-    if (buildingParam || roomParam) {
+    if (building || category) {
       setPrefillLocation({
-        building: buildingParam ?? undefined,
-        room: roomParam ?? undefined,
+        building,
+        room,
+        category,
       });
     }
+  }, []);
+
+  useEffect(() => {
+    if (!pendingTechToken) return;
+    const matched = incidents.find((incident) => incident.techMagicToken === pendingTechToken);
+    if (!matched) return;
+    setActiveRole('TECHNICIAN');
+    setSelectedIncidentId(matched.id);
+  }, [incidents, pendingTechToken]);
+
+  useEffect(() => {
+    let disposed = false;
+    let socket: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+    let initialConnectTimer: number | null = null;
+    let receivedSocketState = false;
+
+    const connect = () => {
+      if (disposed) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const connection = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      socket = connection;
+      connection.onmessage = (event) => {
+        try {
+          const message = JSON.parse(event.data) as {
+            type?: string;
+            incidents?: Incident[];
+            event?: { action?: string; incident?: Incident | null };
+          };
+          if (
+            (message.type === 'SYNC_STATE' || message.type === 'INCIDENTS_UPDATED') &&
+            Array.isArray(message.incidents)
+          ) {
+            receivedSocketState = true;
+            setIncidents(message.incidents);
+          }
+          const action = message.event?.action;
+          const incident = message.event?.incident;
+          if (
+            (action === 'REPORT_SUBMITTED' || action === 'ALSO_AFFECTED') &&
+            incident
+          ) {
+            setLastSubmittedToken(incident.token);
+            setLiveNotification({ action, incident });
+            if (notificationTimer.current !== null) {
+              window.clearTimeout(notificationTimer.current);
+            }
+            notificationTimer.current = window.setTimeout(
+              () => setLiveNotification(null),
+              5000,
+            );
+          }
+        } catch (error) {
+          console.error('Unable to process live incident update.', error);
+        }
+      };
+      connection.onclose = () => {
+        if (!disposed) reconnectTimer = window.setTimeout(connect, 2000);
+      };
+      connection.onerror = () => connection.close();
+    };
+
+    fetch('/api/incidents')
+      .then(async (response) => {
+        if (!response.ok) throw new Error(`Incident sync failed (${response.status}).`);
+        return (await response.json()) as { incidents?: Incident[] };
+      })
+      .then((result) => {
+        if (!disposed && !receivedSocketState && Array.isArray(result.incidents)) {
+          setIncidents(result.incidents);
+        }
+      })
+      .catch((error: unknown) => {
+        console.error('Incident server unavailable; using local incident data.', error);
+        if (!disposed && !receivedSocketState) setIncidents(loadStoredIncidents());
+      });
+
+    initialConnectTimer = window.setTimeout(connect, 0);
+    return () => {
+      disposed = true;
+      if (initialConnectTimer !== null) window.clearTimeout(initialConnectTimer);
+      if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
+      if (notificationTimer.current !== null) {
+        window.clearTimeout(notificationTimer.current);
+      }
+      socket?.close();
+    };
   }, []);
 
   useEffect(() => {
@@ -123,6 +243,47 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
     }, 1000);
     return () => window.clearInterval(timer);
   }, []);
+
+  const syncMutation = (
+    path: string,
+    method: 'POST' | 'PATCH',
+    body?: Record<string, unknown>,
+    optimisticId?: string,
+  ) => {
+    void fetch(`/api/incidents${path}`, {
+      method,
+      headers: { 'Content-Type': 'application/json' },
+      ...(body ? { body: JSON.stringify(body) } : {}),
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          throw new Error(`Incident update failed (${response.status}).`);
+        }
+        return (await response.json()) as {
+          incident?: Incident;
+          incidents?: Incident[];
+        };
+      })
+      .then((result) => {
+        const updatedIncident = result.incident;
+        if (updatedIncident) {
+          setIncidents((previous) => [
+            updatedIncident,
+            ...previous.filter(
+              (incident) =>
+                incident.id !== updatedIncident.id &&
+                incident.id !== optimisticId,
+            ),
+          ]);
+          setLastSubmittedToken(updatedIncident.token);
+        } else if (Array.isArray(result.incidents)) {
+          setIncidents(result.incidents);
+        }
+      })
+      .catch((error: unknown) => {
+        console.error(`Unable to sync incident update at ${path}.`, error);
+      });
+  };
 
   const submitReport = (input: NewReportInput): SubmitReportResult => {
     const current = Date.now();
@@ -158,6 +319,12 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
 
       setIncidents((prev) => prev.map((item) => (item.id === existing.id ? updated : item)));
       setLastSubmittedToken(updated.token);
+      syncMutation(
+        '/report',
+        'POST',
+        { ...input, reporterId: reporter },
+        existing.id,
+      );
 
       return { incident: updated, merged: true, surgeDetected: nextAffected >= 5 };
     }
@@ -204,6 +371,12 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
 
     setIncidents((prev) => [created, ...prev]);
     setLastSubmittedToken(created.token);
+    syncMutation(
+      '/report',
+      'POST',
+      { ...input, reporterId: reporter },
+      created.id,
+    );
 
     return { incident: created, merged: false, surgeDetected: false };
   };
@@ -234,6 +407,7 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
 
     setIncidents((prev) => prev.map((i) => (i.id === incidentId ? updated : i)));
     setLastSubmittedToken(updated.token);
+    syncMutation(`/${incidentId}/also-affected`, 'POST', {}, incidentId);
     return updated;
   };
 
@@ -256,6 +430,7 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
           : inc,
       ),
     );
+    syncMutation(`/${incidentId}/assign`, 'PATCH', { technicianId }, incidentId);
   };
 
   const dispatchTechnician = (incidentId: string, technicianId?: string) => {
@@ -277,6 +452,7 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
         };
       }),
     );
+    syncMutation(`/${incidentId}/dispatch`, 'PATCH', { technicianId }, incidentId);
   };
 
   const escalateIncident = (incidentId: string) => {
@@ -293,6 +469,7 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
           : inc,
       ),
     );
+    syncMutation(`/${incidentId}/escalate`, 'POST', {}, incidentId);
   };
 
   const addInternalNote = (incidentId: string, text: string) => {
@@ -318,6 +495,7 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
           : inc,
       ),
     );
+    syncMutation(`/${incidentId}/notes`, 'POST', { text: trimmed }, incidentId);
   };
 
   const updateIncidentStatus = (incidentId: string, status: IncidentStatus) => {
@@ -327,6 +505,7 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
         inc.id === incidentId ? { ...inc, status, updatedAt: current } : inc,
       ),
     );
+    syncMutation(`/${incidentId}/status`, 'PATCH', { status }, incidentId);
   };
 
   const resolveIncident = (incidentId: string, notes: string, afterPhoto?: string) => {
@@ -344,6 +523,12 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
           : inc,
       ),
     );
+    syncMutation(
+      `/${incidentId}/resolve`,
+      'PATCH',
+      { notes, afterPhoto },
+      incidentId,
+    );
   };
 
   const verifyResolution = (incidentId: string, confirmed: boolean) => {
@@ -360,6 +545,7 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
           : inc,
       ),
     );
+    syncMutation(`/${incidentId}/verify`, 'PATCH', { confirmed }, incidentId);
   };
 
   const resetDemoData = () => {
@@ -368,34 +554,34 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
     setLastSubmittedToken(null);
     setSelectedIncidentId(null);
     localStorage.setItem(STORAGE_KEY, JSON.stringify(fresh));
+    syncMutation('/reset', 'POST');
   };
 
-  const value = useMemo<IncidentContextValue>(
-    () => ({
-      incidents,
-      technicians: MOCK_TECHNICIANS,
-      activeRole,
-      setActiveRole,
-      officerTab,
-      setOfficerTab,
-      selectedIncidentId,
-      setSelectedIncidentId,
-      lastSubmittedToken,
-      prefillLocation,
-      now,
-      submitReport,
-      markAlsoAffected,
-      assignTechnician,
-      dispatchTechnician,
-      escalateIncident,
-      addInternalNote,
-      updateIncidentStatus,
-      resolveIncident,
-      verifyResolution,
-      resetDemoData,
-    }),
-    [incidents, activeRole, officerTab, selectedIncidentId, lastSubmittedToken, prefillLocation, now],
-  );
+  const value: IncidentContextValue = {
+    incidents,
+    technicians: MOCK_TECHNICIANS,
+    activeRole,
+    setActiveRole,
+    officerTab,
+    setOfficerTab,
+    selectedIncidentId,
+    setSelectedIncidentId,
+    lastSubmittedToken,
+    prefillLocation,
+    qrMode,
+    liveNotification,
+    now,
+    submitReport,
+    markAlsoAffected,
+    assignTechnician,
+    dispatchTechnician,
+    escalateIncident,
+    addInternalNote,
+    updateIncidentStatus,
+    resolveIncident,
+    verifyResolution,
+    resetDemoData,
+  };
 
   return <IncidentContext.Provider value={value}>{children}</IncidentContext.Provider>;
 };

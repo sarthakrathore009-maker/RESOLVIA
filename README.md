@@ -2,6 +2,19 @@
 
 This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
 
+## Run RESOLVIA
+
+Install dependencies with `npm install`, then start the client and incident API together:
+
+```sh
+npm run dev:all
+```
+
+Open the Vite URL (port `5173`). To use the student QR flow from another device on the
+same network, use the machine's LAN IP and port `5173` as the QR modal's base URL.
+The API and WebSocket server listens on port `4000`; Vite proxies both through port
+`5173`. Incident data is persisted in `server/db.json`.
+
 Currently, two official plugins are available:
 
 - [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)

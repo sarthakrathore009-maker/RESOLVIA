@@ -510,7 +510,10 @@ export const IncidentDetailsPage: React.FC = () => {
                     Job dispatched to {incident.assignedTechnicianName}.
                   </span>
                   <button
-                    onClick={() => setActiveRole('TECHNICIAN')}
+                    onClick={() => {
+                      setSelectedIncidentId(incident.id);
+                      setActiveRole('TECHNICIAN');
+                    }}
                     className="text-[11.5px] font-bold text-[#13294B] underline cursor-pointer shrink-0"
                   >
                     Open Tech Portal →

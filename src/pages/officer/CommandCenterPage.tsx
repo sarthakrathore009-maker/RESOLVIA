@@ -11,6 +11,7 @@ import {
   LayoutGrid,
   List,
   MapPin,
+  QrCode,
   Search,
   Send,
   SlidersHorizontal,
@@ -18,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { Area, AreaChart, ResponsiveContainer, Tooltip } from 'recharts';
+import { QRCodeSVG } from 'qrcode.react';
 import { ResolviaLogo } from '../../components/common/ResolviaLogo';
 import {
   PriorityBadge,
@@ -25,7 +27,7 @@ import {
   StatusBadge,
 } from '../../components/common/StatusBadges';
 import { useIncidents } from '../../context/IncidentContext';
-import { CAMPUS_NAME } from '../../data/campusConfig';
+import { CAMPUS_NAME, QR_PRESETS } from '../../data/campusConfig';
 import { DEPARTMENT_SLA_STATS, WEEKLY_TREND_DATA } from '../../data/mockData';
 import type { BuildingId, Incident, OfficerTab } from '../../types/incident';
 import { getSlaInfo } from '../../utils/sla';
@@ -48,6 +50,7 @@ export const CommandCenterPage: React.FC = () => {
     officerTab,
     setOfficerTab,
     setSelectedIncidentId,
+    liveNotification,
     now,
     dispatchTechnician,
     setActiveRole,
@@ -59,6 +62,9 @@ export const CommandCenterPage: React.FC = () => {
   const [viewingIncident, setViewingIncident] = useState<Incident | null>(null);
   const [dispatchTarget, setDispatchTarget] = useState<Incident | null>(null);
   const [chosenTechId, setChosenTechId] = useState<string>(technicians[0]?.id ?? '');
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrBaseUrl, setQrBaseUrl] = useState(window.location.origin);
+  const [copiedQrCode, setCopiedQrCode] = useState<string | null>(null);
 
   // KPI metrics driven by live shared state
   const metrics = useMemo(() => {
@@ -157,6 +163,40 @@ export const CommandCenterPage: React.FC = () => {
     if (!dispatchTarget || !chosenTechId) return;
     dispatchTechnician(dispatchTarget.id, chosenTechId);
     setDispatchTarget(null);
+  };
+
+  const getQrLink = (preset: (typeof QR_PRESETS)[number]) => {
+    const baseUrl = qrBaseUrl.trim().replace(/\/+$/, '');
+    const params = new URLSearchParams({
+      role: 'student',
+      building: preset.building,
+      room: preset.room,
+      qr: '1',
+    });
+    return `${baseUrl}/?${params.toString()}`;
+  };
+
+  const copyQrLink = async (preset: (typeof QR_PRESETS)[number]) => {
+    const link = getQrLink(preset);
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(link);
+      } else {
+        const input = document.createElement('textarea');
+        input.value = link;
+        input.style.position = 'fixed';
+        input.style.opacity = '0';
+        document.body.appendChild(input);
+        input.select();
+        const copied = document.execCommand('copy');
+        input.remove();
+        if (!copied) throw new Error('Clipboard copy was rejected by the browser.');
+      }
+      setCopiedQrCode(preset.code);
+      window.setTimeout(() => setCopiedQrCode(null), 2000);
+    } catch (error) {
+      console.error('Unable to copy the QR link.', error);
+    }
   };
 
   const navItems: Array<{
@@ -277,6 +317,13 @@ export const CommandCenterPage: React.FC = () => {
 
           {/* Right Status + Profile */}
           <div className="flex items-center gap-3">
+            <button
+              onClick={() => setQrModalOpen(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#DCE6F2] text-[10px] font-bold text-[#355378] hover:bg-[#F4F7FB] cursor-pointer"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              Room QR Codes
+            </button>
             <span className="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[#ECFDF5] border border-[#D1FAE5] text-[10px] font-bold tracking-wider text-[#059669]">
               <span className="w-1.5 h-1.5 rounded-full bg-[#10B981]" />
               SYSTEM ONLINE
@@ -761,6 +808,81 @@ export const CommandCenterPage: React.FC = () => {
         </main>
       </div>
 
+      {liveNotification && (
+        <div className="fixed top-4 right-4 z-[60] max-w-sm rounded-xl border border-emerald-200 bg-white px-4 py-3 shadow-xl">
+          <p className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+            Live Report Received
+          </p>
+          <p className="mt-1 text-sm font-semibold text-[#10243E]">
+            {liveNotification.incident.room} ({liveNotification.incident.affectedCount}{' '}
+            students affected)
+          </p>
+        </div>
+      )}
+
+      {/* Room QR Codes Modal */}
+      {qrModalOpen && (
+        <div className="fixed inset-0 z-50 bg-[#0D1E36]/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-3xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 shadow-xl border border-[#E6EDF5] space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-xl font-bold text-[#10243E]">
+                  Room QR Codes
+                </h3>
+                <p className="text-xs text-[#64748B] mt-1">
+                  Scan a room code to open the student reporting portal.
+                </p>
+              </div>
+              <button
+                onClick={() => setQrModalOpen(false)}
+                className="p-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#64748B] cursor-pointer"
+                aria-label="Close room QR codes"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <label className="block space-y-1.5">
+              <span className="text-xs font-semibold text-[#10243E]">
+                Base URL for QR Codes
+              </span>
+              <input
+                value={qrBaseUrl}
+                onChange={(event) => setQrBaseUrl(event.target.value)}
+                placeholder="http://192.168.x.x:5173"
+                className="w-full rounded-lg border border-[#DCE6F2] px-3 py-2 text-sm text-[#10243E] focus:outline-none focus:border-[#3B82F6]"
+              />
+              <span className="block text-[11px] text-[#64748B]">
+                For another device, use your LAN IP (e.g. http://192.168.x.x:5173)
+                or your VS Code Port Forward URL.
+              </span>
+            </label>
+
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+              {QR_PRESETS.map((preset) => (
+                <article
+                  key={preset.code}
+                  className="flex flex-col items-center gap-3 rounded-xl border border-[#E6EDF5] bg-[#F8FAFC] p-4 text-center"
+                >
+                  <h4 className="min-h-9 text-xs font-bold text-[#10243E]">
+                    {preset.label}
+                  </h4>
+                  <div className="rounded-lg bg-white p-2">
+                    <QRCodeSVG value={getQrLink(preset)} size={148} level="M" />
+                  </div>
+                  <button
+                    onClick={() => void copyQrLink(preset)}
+                    className="w-full rounded-lg bg-[#13294B] px-3 py-2 text-xs font-semibold text-white hover:bg-[#1B3A69] cursor-pointer"
+                  >
+                    {copiedQrCode === preset.code ? 'Copied' : 'Copy Link'}
+                  </button>
+                </article>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Quick Incident Details Modal */}
       {viewingIncident && (
         <div className="fixed inset-0 z-50 bg-[#0D1E36]/50 backdrop-blur-xs flex items-center justify-center p-4">
@@ -826,6 +948,7 @@ export const CommandCenterPage: React.FC = () => {
                 <button
                   onClick={() => {
                     setViewingIncident(null);
+                    setSelectedIncidentId(viewingIncident.id);
                     setActiveRole('TECHNICIAN');
                   }}
                   className="px-3 py-1.5 rounded-lg bg-[#13294B] text-white text-[11px] font-semibold cursor-pointer"

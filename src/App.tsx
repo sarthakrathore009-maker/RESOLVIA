@@ -7,11 +7,11 @@ import { StudentReportPage } from './pages/student/StudentReportPage';
 import { TechnicianPortalPage } from './pages/technician/TechnicianPortalPage';
 
 const AppShell: React.FC = () => {
-  const { activeRole, selectedIncidentId } = useIncidents();
+  const { activeRole, selectedIncidentId, qrMode } = useIncidents();
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F4F7FB]">
-      <RoleSwitcherBar />
+      {!qrMode && <RoleSwitcherBar />}
 
       {activeRole === 'DUTY_OFFICER' &&
         (selectedIncidentId ? <IncidentDetailsPage /> : <CommandCenterPage />)}
