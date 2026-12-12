@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { WebSocket, WebSocketServer } from 'ws';
 
-const PORT = 4000;
+const PORT = Number(process.env.PORT) || 4000;
 const DATA_FILE = new URL('./db.json', import.meta.url);
 const DUPLICATE_WINDOW_MS = 4 * 60 * 60 * 1000;
 const CLOSED_STATUSES = new Set(['RESOLVED', 'VERIFIED']);
@@ -333,7 +333,7 @@ function getIncidentOr404(id, response) {
 }
 
 const app = express();
-app.use(cors());
+app.use(cors({ origin: '*', methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'] }));
 app.use(express.json({ limit: '5mb' }));
 
 app.get('/api/health', (_request, response) => {
@@ -602,6 +602,13 @@ const webSocketServer = new WebSocketServer({ server: httpServer, path: '/ws' })
 webSocketServer.on('connection', (socket) => {
   socket.send(JSON.stringify({ type: 'SYNC_STATE', incidents }));
 });
+
+const heartbeat = setInterval(() => {
+  for (const client of webSocketServer.clients) {
+    if (client.readyState === WebSocket.OPEN) client.ping();
+  }
+}, 25_000);
+heartbeat.unref();
 
 httpServer.listen(PORT, '0.0.0.0', () => {
   console.log(`RESOLVIA API and WebSocket server listening on 0.0.0.0:${PORT}`);

@@ -22,6 +22,10 @@ import type {
 import { getSlaDurationMs } from '../utils/sla';
 
 const STORAGE_KEY = 'resolvia_incidents_v2';
+const RAW_API_BASE =
+  import.meta.env.VITE_API_URL ||
+  (import.meta.env.PROD ? 'https://resolvia-pxyy.onrender.com' : '');
+const API_BASE = RAW_API_BASE.replace(/\/+$/, '');
 
 interface IncidentContextValue {
   incidents: Incident[];
@@ -147,7 +151,10 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
     const connect = () => {
       if (disposed) return;
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const connection = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      const wsUrl = API_BASE
+        ? `${API_BASE.replace(/^http/, 'ws')}/ws`
+        : `${protocol}//${window.location.host}/ws`;
+      const connection = new WebSocket(wsUrl);
       socket = connection;
       connection.onmessage = (event) => {
         try {
@@ -156,6 +163,7 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
             incidents?: Incident[];
             event?: { action?: string; incident?: Incident | null };
           };
+          if (message.type === 'PING') return;
           if (
             (message.type === 'SYNC_STATE' || message.type === 'INCIDENTS_UPDATED') &&
             Array.isArray(message.incidents)
@@ -189,7 +197,7 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
       connection.onerror = () => connection.close();
     };
 
-    fetch('/api/incidents')
+    fetch(`${API_BASE}/api/incidents`)
       .then(async (response) => {
         if (!response.ok) throw new Error(`Incident sync failed (${response.status}).`);
         return (await response.json()) as { incidents?: Incident[] };
@@ -250,7 +258,7 @@ export const IncidentProvider: React.FC<{ children: React.ReactNode }> = ({
     body?: Record<string, unknown>,
     optimisticId?: string,
   ) => {
-    void fetch(`/api/incidents${path}`, {
+    void fetch(`${API_BASE}/api/incidents${path}`, {
       method,
       headers: { 'Content-Type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
